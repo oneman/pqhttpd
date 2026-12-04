@@ -162,6 +162,44 @@ def make_pkis(opts, openssl):
     return good, bad
 
 
+# Expected Content-Type for each extension pqhttpd knows.  Written out by hand
+# (not derived from pqhttpd.c) so a typo in the server's table is caught.
+MIME_TYPES = {
+    "html": "text/html; charset=utf-8", "htm": "text/html; charset=utf-8",
+    "xhtml": "application/xhtml+xml",
+    "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8",
+    "mjs": "text/javascript; charset=utf-8",
+    "json": "application/json", "jsonld": "application/ld+json",
+    "webmanifest": "application/manifest+json",
+    "txt": "text/plain; charset=utf-8", "md": "text/markdown; charset=utf-8",
+    "csv": "text/csv; charset=utf-8", "xml": "application/xml",
+    "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg",
+    "jpeg": "image/jpeg", "gif": "image/gif", "apng": "image/apng",
+    "bmp": "image/bmp", "webp": "image/webp", "avif": "image/avif",
+    "ico": "image/vnd.microsoft.icon", "pdf": "application/pdf",
+    "wasm": "application/wasm", "mp4": "video/mp4", "webm": "video/webm",
+    "ogv": "video/ogg", "mp3": "audio/mpeg", "m4a": "audio/mp4",
+    "ogg": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav",
+    "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf", "otf": "font/otf",
+    "zip": "application/zip", "gz": "application/gzip", "tar": "application/x-tar",
+}
+OCTET = "application/octet-stream"
+# Names whose type is decided by an edge case of the extension rule.
+MIME_EDGE = {
+    "UPPER.PDF": "application/pdf",             # extension match is case-insensitive
+    "Mixed.Png": "image/png",
+    "archive.tar.gz": "application/gzip",       # last extension wins
+    "page.html.bak": OCTET,                     # .bak is unknown
+    "noext": OCTET,                             # no extension
+    "trailing.": OCTET,                         # empty extension
+    "unknown.xyz": OCTET,
+    "png": OCTET,                               # bare name equal to an extension
+    "fakehtml": OCTET,                          # no dot, ends in an extension
+    "dot.d/plain": OCTET,                       # dot only in the directory name
+    "dot.d/x.pdf": "application/pdf",
+}
+
+
 def make_tree(opts):
     www = os.path.join(opts.tmp, "www")
     os.makedirs(os.path.join(www, "sub"))
@@ -183,6 +221,25 @@ def make_tree(opts):
         "listing/café.txt": b"u\n",
         "noread.txt": b"nope\n",
     }
+    os.makedirs(os.path.join(www, "types", "dot.d"))
+    for ext in MIME_TYPES:
+        files["types/f." + ext] = b"type test " + ext.encode() + b"\n"
+    for name in MIME_EDGE:
+        files["types/" + name] = b"edge " + name.encode() + b"\n"
+    # Nested site: a/b/c with an index, documents and images at each level.
+    os.makedirs(os.path.join(www, "docs", "2026", "q4"))
+    os.makedirs(os.path.join(www, "docs", "my dir"))
+    os.makedirs(os.path.join(www, "docs", "pics.png"))     # a directory named like a file
+    files.update({
+        "docs/index.htm": b"docs htm only\n",              # index.htm is NOT an index
+        "docs/2026/index.html": b"<p>2026 index</p>\n",
+        "docs/2026/q4/report.pdf": b"%PDF-1.7\n%fake\n",
+        "docs/2026/q4/chart.png": b"\x89PNG\r\n\x1a\nfake",
+        "docs/2026/q4/index.html": b"<p>q4 index</p>\n",
+        "docs/2026/q4/.draft.pdf": b"DRAFT\n",
+        "docs/my dir/index.html": b"spaced\n",
+        "docs/pics.png/inner.txt": b"inner\n",
+    })
     for name, data in files.items():
         with open(os.path.join(www, name), "wb") as f:
             f.write(data)
@@ -293,6 +350,9 @@ def http_tests(c, www, srv):
     check("http: listing hides dotfiles", b".hidden" not in body)
     check("http: listing has CSP default-src 'none'",
           hdr(rs, "content-security-policy") == "default-src 'none'")
+    mime_tests(get)
+    subdir_tests(get)
+
     rs = get(b"/listing/100%25.txt")
     check("http: percent-encoded name", status(rs) == 200 and rs[0]["body"] == b"p\n")
     rs = get(b"/listing/space%20name.txt")
@@ -538,6 +598,90 @@ def startup_tests(args, opts, www, good, bad):
         check("startup: refuses to run as root without -u", p.returncode == 1 and b"root" in p.stderr)
 
 
+def mime_tests(get):
+    for ext, want in MIME_TYPES.items():
+        rs = get(b"/types/f." + ext.encode())
+        check("mime: .%s -> %s" % (ext, want),
+              status(rs) == 200 and hdr(rs, "content-type") == want and
+              hdr(rs, "x-content-type-options") == "nosniff" and
+              rs[0]["body"] == b"type test " + ext.encode() + b"\n",
+              "got %r %r" % (status(rs), hdr(rs, "content-type")))
+    for name, want in MIME_EDGE.items():
+        rs = get(b"/types/" + name.encode())
+        check("mime: %s -> %s" % (name, want),
+              status(rs) == 200 and hdr(rs, "content-type") == want and
+              hdr(rs, "x-content-type-options") == "nosniff",
+              "got %r %r" % (status(rs), hdr(rs, "content-type")))
+    rs = get(b"/types/f.pdf", method=b"HEAD", head=True)
+    check("mime: HEAD carries the same Content-Type and no body",
+          status(rs) == 200 and hdr(rs, "content-type") == "application/pdf" and
+          hdr(rs, "content-length") == str(len(b"type test pdf\n")) and len(rs) == 1)
+    rs = get(b"/types/f.png", b"If-None-Match: *\r\n")
+    check("mime: 304 sends no Content-Type for an empty body",
+          status(rs) == 304 and hdr(rs, "content-type") is None, repr(rs[:1]))
+
+
+def subdir_tests(get):
+    for path, want_status, want_body, want_type, name in [
+        (b"/docs/2026/q4/report.pdf", 200, b"%PDF-1.7\n%fake\n", "application/pdf",
+         "PDF two levels down"),
+        (b"/docs/2026/q4/chart.png", 200, b"\x89PNG\r\n\x1a\nfake", "image/png",
+         "PNG two levels down"),
+        (b"/docs/2026/", 200, b"<p>2026 index</p>\n", "text/html; charset=utf-8",
+         "nested dir/ -> index.html"),
+        (b"/docs/2026/q4/", 200, b"<p>q4 index</p>\n", "text/html; charset=utf-8",
+         "deeper dir/ -> index.html"),
+        (b"/docs/2026//q4///report.pdf", 200, b"%PDF-1.7\n%fake\n", "application/pdf",
+         "repeated slashes collapse"),
+        (b"/docs/2026/q4/index.html", 200, b"<p>q4 index</p>\n", "text/html; charset=utf-8",
+         "index.html by name"),
+        (b"/docs/my%20dir/", 200, b"spaced\n", "text/html; charset=utf-8",
+         "encoded space in dir name"),
+        (b"/docs/pics.png/inner.txt", 200, b"inner\n", "text/plain; charset=utf-8",
+         "file inside dir named like a file"),
+        (b"/docs/2026/q4/report.pdf?v=2", 200, b"%PDF-1.7\n%fake\n", "application/pdf",
+         "query string ignored for type"),
+    ]:
+        rs = get(path)
+        check("subdir: %s (%s)" % (name, path.decode()),
+              status(rs) == want_status and rs[0]["body"] == want_body and
+              hdr(rs, "content-type") == want_type,
+              "got %r %r" % (status(rs), hdr(rs, "content-type")))
+
+    for path, loc, name in [
+        (b"/docs/2026", "/docs/2026/", "nested dir without slash"),
+        (b"/docs/2026/q4", "/docs/2026/q4/", "deeper dir without slash"),
+        (b"/docs/2026/q4?a=b", "/docs/2026/q4/?a=b", "nested redirect keeps query"),
+        (b"/docs/my%20dir", "/docs/my%20dir/", "redirect re-encodes space"),
+        (b"/docs/pics.png", "/docs/pics.png/", "dir named like a file redirects"),
+        (b"//docs//2026", "/docs/2026/", "no protocol-relative redirect from nested path"),
+        (b"https://evil.example/docs/2026", "/docs/2026/", "absolute-form host not reflected"),
+    ]:
+        rs = get(path)
+        check("subdir: %s -> 301 %s" % (name, loc),
+              status(rs) == 301 and hdr(rs, "location") == loc,
+              "got %r %r" % (status(rs), hdr(rs, "location")))
+
+    for path, want, name in [
+        (b"/docs/2026/q4/report.pdf/", 404, "file with trailing slash in subdir"),
+        (b"/docs/2026/q4/.draft.pdf", 404, "dotfile in subdir hidden"),
+        (b"/docs/2026/q4/%2edraft.pdf", 404, "encoded dotfile in subdir hidden"),
+        (b"/docs/2026/q4/../../../outside.txt", 400, "../ from subdir rejected"),
+        (b"/docs/2026/q4/missing.pdf", 404, "missing file in subdir"),
+        (b"/docs/nope/", 404, "missing subdir"),
+    ]:
+        rs = get(path)
+        check("subdir: %s (%s -> %d)" % (name, path.decode(), want), status(rs) == want,
+              "got %r" % (status(rs),))
+    rs = get(b"/docs/")
+    body = rs[0]["body"] if rs else b""
+    check("subdir: index.htm is not used as an index (listing instead)",
+          status(rs) == 200 and b"docs htm only" not in body and b'href="2026/"' in body and
+          b'href="index.htm"' in body and hdr(rs, "content-type") == "text/html; charset=utf-8")
+    rs = get(b"/docs/2026/q4/")
+    check("subdir: index.html wins over listing", b".draft" not in rs[0]["body"])
+
+
 def options_tests(args, opts, www, good):
     s = Server(args, opts, www, os.path.join(good, "cert.pem"), os.path.join(good, "key.pem"), ["-d"])
     try:
@@ -547,6 +691,9 @@ def options_tests(args, opts, www, good):
         check("options: -d serves dotfiles", g(b"/.secret") == 200)
         check("options: -d still rejects ..", g(b"/../outside.txt") == 400)
         check("options: no -l -> directory without index is 403", g(b"/sub/") == 403)
+        check("options: no -l -> nested dir with index.html still 200", g(b"/docs/2026/q4/") == 200)
+        check("options: no -l -> nested file still 200", g(b"/docs/2026/q4/report.pdf") == 200)
+        check("options: -d serves dotfile in subdir", g(b"/docs/2026/q4/.draft.pdf") == 200)
     finally:
         s.stop()
 

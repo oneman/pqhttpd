@@ -157,8 +157,14 @@ ones get 501. Other features:
   (built from the normalised path, so it can't become an open redirect), and
   optional HTML listings that are escaped and sent with
   `Content-Security-Policy: default-src 'none'`
-- `Content-Type` by extension, `X-Content-Type-Options: nosniff`, and
-  `Last-Modified`
+- `Content-Type` by extension (case-insensitive, last extension wins:
+  html/htm, css, js/mjs, json, txt, md, csv, xml, svg, png, jpg/jpeg, gif,
+  apng, bmp, webp, avif, ico, pdf, wasm, mp4, webm, ogv, mp3, m4a, ogg, opus,
+  wav, woff/woff2, ttf, otf, zip, gz, tar, xhtml, jsonld, webmanifest;
+  anything else is `application/octet-stream`), `X-Content-Type-Options:
+  nosniff`, and `Last-Modified`
+- subdirectories at any depth, with the same confinement and dotfile rules;
+  only `index.html` (not `index.htm`) is used as a directory index
 
 Not implemented, by design: request bodies (any `Content-Length > 0` gets 413
 and any `Transfer-Encoding` gets 501, then the connection closes, so there's
@@ -222,7 +228,9 @@ make OPENSSL=/opt/openssl-3.5 test-asan          # both suites under ASan/UBSan
 python3 tests/run_tests.py --server ./pqhttpd --openssl /opt/openssl-3.5/bin/openssl
 ```
 
-This builds its own PKI and fixture tree and runs 133 end-to-end checks:
+This builds its own PKI and fixture tree and runs 213 end-to-end checks:
+- the Content-Type of every known extension and its edge cases, and nested
+  subdirectories (index, redirect, dotfiles, traversal)
 - the TLS policy, including refusing TLS 1.2, X25519, P-384, every hybrid
   group, ML-KEM-512/768, AES-128, ChaCha20, ML-DSA-65 and classical sigalgs
 - path traversal and symlink escapes
@@ -239,7 +247,8 @@ ASan/UBSan binary to run the same suite against.
 `make fuzz` builds two libFuzzer harnesses:
 - `tests/fuzz_parser.c` covers the server's request parser and path
   normaliser. It asserts that a normalised path never contains an empty, `.`
-  or `..` segment, a leading `/`, a control byte or (by default) a dotfile.
+  or `..` segment, a leading `/`, a control byte or (by default) a dotfile,
+  and that the Content-Type chosen for it is a header-safe `type/subtype`.
 - `tests/fuzz_client.c` covers the client's whole response reader, URL parsing
   and redirect resolution. It asserts that body output never exceeds the input
   and that request targets are always clean.
