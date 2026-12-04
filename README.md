@@ -1,19 +1,24 @@
-# pqhttpd
+# pqhttpd and pqget
 
-A small static-file HTTP/1.1 server for Linux, written in C, that serves the
-current working directory over TLS 1.3 restricted to NSA's **CNSA 2.0**
-post-quantum suite. Nothing else is negotiable: a client that can't do
-ML-KEM-1024 and ML-DSA-87 doesn't get a connection.
+Two small C programs for Linux:
 
-| CNSA 2.0 requirement (NSA CNSA 2.0 FAQ; draft-becker-cnsa2-tls-profile) | pqhttpd |
-|---|---|
-| TLS 1.3 only, never 1.2 or lower | min = max = TLS 1.3 |
-| Cipher suite TLS_AES_256_GCM_SHA384 {0x13,0x02}, nothing else | the only suite configured |
-| Key establishment ML-KEM-1024 {0x0202}, nothing else (no hybrids) | the only group configured; HRR used if the client's first key share is different |
-| Signatures ML-DSA-87 {0x0906}, nothing else | the only sigalg configured |
-| Server certificate signed with ML-DSA-87 | checked at startup for the leaf and every chain cert, else refuses to start |
-| No early data (0-RTT) | disabled; no session tickets, no resumption at all |
-| Session MUST fail if any part isn't CNSA | it fails in the handshake, and after it the negotiated version, suite, group and signature are checked again |
+- **pqhttpd** is a static-file HTTP/1.1 server that serves the current working
+  directory.
+- **pqget** is a matching HTTP/1.1 client, a tiny strict `curl`.
+
+Both speak TLS 1.3 restricted to NSA's **CNSA 2.0** post-quantum suite, and
+nothing else is negotiable. A peer that can't do ML-KEM-1024 and ML-DSA-87
+doesn't get a connection.
+
+| CNSA 2.0 requirement (NSA CNSA 2.0 FAQ; draft-becker-cnsa2-tls-profile) | pqhttpd | pqget |
+|---|---|---|
+| TLS 1.3 only, never 1.2 or lower | min = max = TLS 1.3 | same |
+| Cipher suite TLS_AES_256_GCM_SHA384 {0x13,0x02}, nothing else | the only suite configured | same |
+| Key establishment ML-KEM-1024 {0x0202}, nothing else (no hybrids) | the only group configured; HRR used if the client's first key share is different | the only group offered |
+| Signatures ML-DSA-87 {0x0906}, nothing else | the only sigalg configured | the only sigalg offered |
+| Certificates signed with ML-DSA-87 | own chain checked at startup, else it refuses to start | every certificate in the verified chain, root included, must have an ML-DSA-87 key and signature |
+| No early data (0-RTT) | disabled; no tickets, no resumption | never resumes, so it never sends early data |
+| Session MUST fail if any part isn't CNSA | checked in the handshake and again after it | checked again after the handshake, before a single HTTP byte is sent |
 
 ## Requirements
 
@@ -71,8 +76,8 @@ Logs go to stderr, one line per handshake and per request.
 ## Clients
 
 Browsers won't connect. They use hybrid X25519MLKEM768 and classical
-certificates, which this profile forbids. You need a client built on
-OpenSSL ≥ 3.5 that offers ML-KEM-1024:
+certificates, which this profile forbids. Use **pqget** (below), or any client
+built on OpenSSL ≥ 3.5 that offers ML-KEM-1024:
 
 ```sh
 openssl s_client -connect host:8443 -CAfile ca.pem -groups MLKEM1024
@@ -80,6 +85,63 @@ curl --curves MLKEM1024 --cacert ca.pem https://host:8443/   # curl linked to Op
 ```
 
 (Both were checked: OpenSSL 3.5.10 `s_client` and curl 8.23 built against it.)
+Note that curl enforces only the key exchange you name. It would still accept
+a classical certificate from a different server, which pqget won't.
+
+## pqget, the client
+
+```sh
+pqget -C ca.pem https://host:8443/file.txt            # body to stdout
+pqget -C ca.pem -o file.bin https://host:8443/big.bin  # atomic write to a file
+pqget -C ca.pem -L -v https://host:8443/dir            # follow redirects, show TLS details
+pqget -C ca.pem -I https://host:8443/                  # HEAD, print headers
+```
+
+| option | |
+|---|---|
+| `-C FILE` / `-P DIR` | trust anchors (default: the system store, which won't know your CNSA CA) |
+| `-o FILE` | write to a temporary file, renamed to FILE only if every transfer succeeded; an existing FILE is never clobbered by a failed run |
+| `-I` / `-i` | HEAD and print the header / include the header in the output |
+| `-L` | follow redirects: https only, at most 10, dot segments resolved per RFC 3986 |
+| `-f` | HTTP status ≥ 400 means no output and exit 4 |
+| `-H 'Name: value'` | extra request field. CR/LF and control bytes are rejected, as are framing fields (Host, Content-Length, Transfer-Encoding, Connection…) |
+| `-m SECS` | connect and per-read/write timeout (default 30) |
+| `-F` | FIPS provider only |
+| `-v` | connection, TLS, certificate and header details on stderr (escaped) |
+
+Several URLs can be given; requests to the same host share one keep-alive
+connection. If the server dropped an idle connection, pqget retries once on a
+fresh one.
+
+Exit status:
+
+| code | meaning |
+|---|---|
+| 0 | success |
+| 1 | usage or local error (bad URL, can't write output) |
+| 2 | connection, TLS or certificate failure, including any server that isn't fully CNSA 2.0 |
+| 3 | malformed or truncated HTTP response |
+| 4 | HTTP error with `-f` |
+
+**What it verifies:**
+- The chain must lead to a trust anchor, in strict X.509 mode.
+- The host name or IP address must match the certificate; there is no "insecure" switch.
+- Every certificate in the chain, including the root, must be ML-DSA-87.
+- After the handshake it re-checks the version, cipher suite, group, the server's
+  handshake signature and ALPN.
+
+The chain rule matters. Stock OpenSSL verification happily accepts an
+ML-DSA-87 leaf signed by an ECDSA CA, and the tests prove pqget refuses it.
+
+**How it reads responses** (RFC 9112, strictly):
+- **Framing:** Content-Length, chunked (extensions and trailers allowed) or
+  close-delimited. A close-delimited body counts only if the server ends it
+  with a TLS close_notify, so truncation attacks are detected.
+- **Rejected:** Transfer-Encoding together with Content-Length (smuggling),
+  conflicting Content-Lengths, codings other than chunked, obs-fold in framing
+  fields, NUL, bare CR, control bytes, malformed status lines, 101, heads over
+  64 KB and more than 256 fields.
+- **Interim responses:** 1xx responses are skipped, up to 10 of them.
 
 ## HTTP behaviour
 
@@ -135,6 +197,28 @@ Parsing is strict per RFC 9110/9112. The server returns 400 for any of these:
 ## Testing
 
 ```sh
+make OPENSSL=/opt/openssl-3.5 test test-client   # release builds
+make OPENSSL=/opt/openssl-3.5 test-asan          # both suites under ASan/UBSan
+```
+
+**Client suite** (`tests/run_client_tests.py`, 133 checks, or 131 without
+`--fips-conf`):
+- **Against pqhttpd:** downloads, redirects, keep-alive, atomic `-o`, `-f`,
+  pipes, IP literals, FIPS mode and 30 parallel clients.
+- **Policy, against `openssl s_server`** (an independent implementation)
+  configured to break one rule at a time: TLS 1.2, X25519, P-384, both hybrids,
+  ML-KEM-768, AES-128, ChaCha20, an ML-DSA-65 certificate, an ECDSA
+  certificate, an ECDSA-signed ML-DSA-87 leaf, a wrong host name, a wrong IP,
+  an expired certificate and an untrusted CA. Each is refused, and a compliant
+  control server is accepted.
+- **Responses, against `tests/mock_server`:** 69 checks, including
+  truncation with and without close_notify, chunked edge cases,
+  smuggling-style headers, 1xx handling, bad status lines, header limits,
+  stale-connection retry, redirect loops and RFC 3986 resolution, and timeouts.
+
+**Server suite:**
+
+```sh
 python3 tests/run_tests.py --server ./pqhttpd --openssl /opt/openssl-3.5/bin/openssl
 ```
 
@@ -152,10 +236,13 @@ This builds its own PKI and fixture tree and runs 133 end-to-end checks:
 Add `--quick` to skip the 60 s of timeout tests. `make asan` builds an
 ASan/UBSan binary to run the same suite against.
 
-`tests/fuzz_parser.c` is a libFuzzer harness for the request parser and path
-normaliser. Besides memory safety, it asserts that a normalised path never
-contains an empty, `.` or `..` segment, a leading `/`, a control byte or (by
-default) a dotfile.
+`make fuzz` builds two libFuzzer harnesses:
+- `tests/fuzz_parser.c` covers the server's request parser and path
+  normaliser. It asserts that a normalised path never contains an empty, `.`
+  or `..` segment, a leading `/`, a control byte or (by default) a dotfile.
+- `tests/fuzz_client.c` covers the client's whole response reader, URL parsing
+  and redirect resolution. It asserts that body output never exceeds the input
+  and that request targets are always clean.
 
 ## Compliance caveats
 
@@ -165,8 +252,8 @@ These are worth being clear about:
   is an NSA-authored Informational Internet-Draft, not an RFC. If it changes,
   re-check the table above.
 - **Product validation:** National Security Systems need NIAP-validated and
-  FIPS-validated products. This is a small, tested program, not a validated
-  product.
+  FIPS-validated products. These are small, tested programs, not validated
+  products.
 - **FIPS module:** `-F` makes all crypto come from the OpenSSL FIPS provider.
   The OpenSSL FIPS Provider has FIPS 140-3 certificate #5586 (November 2026),
   which covers ML-KEM and ML-DSA. For a validated configuration you must
@@ -174,4 +261,5 @@ These are worth being clear about:
   security policy lists. A FIPS provider you compiled yourself from another
   release is not validated.
 - **PKI:** certificate issuance, revocation and key protection (for example
-  an HSM) are outside this program.
+  an HSM) are outside these programs. pqget doesn't check revocation (CRL or
+  OCSP) itself.
