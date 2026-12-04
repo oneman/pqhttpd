@@ -10,6 +10,18 @@
  */
 #include "../pqhttpd.c"
 
+/* mime_type() must return a constant, header-safe "type/subtype" string. */
+static void check_mime(const char *rel)
+{
+    const char *m = mime_type(rel), *p;
+
+    if (m == NULL || strchr(m, '/') == NULL)
+        __builtin_trap();
+    for (p = m; *p != '\0'; p++)
+        if ((unsigned char)*p < 0x20 || (unsigned char)*p >= 0x7f)
+            __builtin_trap();
+}
+
 static void check_rel(const struct target *tg, bool allow_dot)
 {
     const char *r = tg->rel;
@@ -37,6 +49,7 @@ static void check_rel(const struct target *tg, bool allow_dot)
             __builtin_trap();
         }
     }
+    check_mime(r);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
