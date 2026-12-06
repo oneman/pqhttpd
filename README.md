@@ -143,6 +143,19 @@ ML-DSA-87 leaf signed by an ECDSA CA, and the tests prove pqget refuses it.
   64 KB and more than 256 fields.
 - **Interim responses:** 1xx responses are skipped, up to 10 of them.
 
+## pqproxy, the explainer
+
+`pqproxy/` holds a relay you put between a client and pqhttpd. It explains
+every TLS record live in your browser as an animated diagram: the ML-KEM-1024
+key shares, the ML-DSA-87 certificate and signature, and the encrypted
+records. Given a key log, it decrypts them too. `pqproxy/pqvideo.py` turns a
+captured session into a narrated video. See [pqproxy/README.md](pqproxy/README.md).
+
+```sh
+python3 pqproxy/pqproxy.py -l 9443 -u 127.0.0.1:8443   # then open http://127.0.0.1:8080/
+pqget -C ca.pem https://localhost:9443/
+```
+
 ## HTTP behaviour
 
 Methods are GET, HEAD and OPTIONS. Other standard methods get 405 and unknown
