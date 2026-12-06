@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="favicon.svg">
+<title>pqproxy: TLS 1.3 post-quantum, packet by packet</title>
+<style>
+:root {
+  --bg: #0B1020; --panel: #121A33; --panel2: #18213F; --line: #26305A;
+  --tx: #F2F5FF; --dim: #8A93B8; --cy: #39E5FF; --mg: #FF4FD8; --li: #8DFF6A;
+  --rd: #FF5A5A; --yl: #FFD34D; --or: #FF9A3D; --vi: #A98BFF;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--tx); font-family: var(--sans); overflow: hidden; }
+body {
+  background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+#app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); height: 100%; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 14px 22px; border-bottom: 1px solid var(--line); background: rgba(11,16,32,.85); }
+header h1 { font-size: 19px; margin: 0; font-weight: 800; letter-spacing: .2px; white-space: nowrap; }
+header h1 b { color: var(--cy); }
+header .sub { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spacer { flex: 1; }
+.ctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ctl button, .ctl select, .ctl label.file {
+  background: var(--panel2); color: var(--tx); border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 11px; font: 600 13px var(--sans); cursor: pointer;
+}
+.ctl button:hover, .ctl select:hover, .ctl label.file:hover { border-color: var(--cy); }
+.ctl button.on { border-color: var(--cy); color: var(--cy); }
+.ctl input[type=file] { display: none; }
+#status { font: 600 12px var(--mono); color: var(--dim); white-space: nowrap; }
+#status.live::before { content: "● "; color: var(--li); }
+#status.off::before { content: "● "; color: var(--rd); }
+main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(380px, 1fr); min-height: 0; }
+#stage { position: relative; min-width: 0; min-height: 0; }
+#diagram { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#card { position: relative; border-left: 1px solid var(--line); background: rgba(18,26,51,.72); padding: 26px 30px; overflow-y: auto; min-height: 0; }
+footer { border-top: 1px solid var(--line); padding: 8px 22px; display: flex; gap: 14px; align-items: center; background: rgba(11,16,32,.85); }
+#scrub { flex: 1; position: relative; height: 22px; cursor: pointer; }
+#scrub .dot { position: absolute; top: 6px; width: 10px; height: 10px; border-radius: 3px; transform: translateX(-5px); }
+#scrub .now { position: absolute; top: 0; width: 2px; height: 22px; background: var(--tx); }
+#stepinfo { font: 600 12px var(--mono); color: var(--dim); white-space: nowrap; }
+
+/* card */
+.badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.badge { font: 700 12px var(--mono); padding: 4px 9px; border-radius: 6px; border: 1.5px solid; letter-spacing: .5px; }
+.dirline { font: 600 15px var(--mono); color: var(--dim); margin-bottom: 6px; }
+.card-title { font-size: 34px; font-weight: 800; line-height: 1.12; margin: 0 0 6px; overflow-wrap: anywhere; }
+.card-size { font: 600 16px var(--mono); color: var(--dim); margin-bottom: 18px; }
+.explain p { font-size: 17px; line-height: 1.5; margin: 0 0 12px; color: #DCE2FA; }
+.section-h { font: 700 12px var(--mono); color: var(--dim); letter-spacing: 1.5px; text-transform: uppercase; margin: 20px 0 10px; }
+.bars .row { margin-bottom: 9px; }
+.bars .lbl { display: flex; justify-content: space-between; font: 600 13px var(--mono); color: var(--dim); margin-bottom: 4px; gap: 10px; }
+.bars .lbl span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bars .track { height: 16px; border-radius: 5px; background: rgba(255,255,255,.05); overflow: hidden; }
+.bars .fill { height: 100%; border-radius: 5px; width: 0; }
+.checks .ck { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: start; margin-bottom: 8px; }
+.checks svg { width: 22px; height: 22px; }
+.checks .t { font-weight: 700; font-size: 15px; }
+.checks .d { font: 500 13px var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+table.fields { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.fields td { padding: 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.fields td:first-child { color: var(--dim); width: 38%; padding-right: 12px; }
+table.fields td:last-child { font-family: var(--mono); overflow-wrap: anywhere; }
+pre.head { background: #0A0F1E; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 13px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: #CFE8FF; max-height: 260px; overflow: auto; }
+.empty { color: var(--dim); font-size: 18px; line-height: 1.6; }
+.empty code { font-family: var(--mono); color: var(--cy); background: rgba(57,229,255,.08); padding: 2px 6px; border-radius: 5px; }
+.fade { opacity: 0; }
+
+/* overlays (video intro/summary/outro and captions) */
+#overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(11,16,32,.97); z-index: 5; padding-bottom: 70px; }
+#caption { position: absolute; left: 4%; right: 4%; bottom: 18px; z-index: 6; margin: 0 auto; width: fit-content;
+  background: rgba(5,8,18,.9); border: 1px solid var(--line); border-radius: 12px; padding: 9px 18px;
+  font-size: 21px; font-weight: 700; line-height: 1.32; text-align: center; display: none; max-width: 92%; }
+
+body.video header .ctl, body.video footer { display: none; }
+body.video #card { overflow: hidden; }
+body.portrait main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1.05fr); }
+body.portrait #card { border-left: 0; border-top: 1px solid var(--line); }
+body.portrait header .sub { display: none; }
+@media (max-aspect-ratio: 1/1) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1.05fr); }
+  #card { border-left: 0; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1><b>pq</b>proxy</h1>
+    <div class="sub" id="sub">TLS 1.3 with CNSA 2.0 post-quantum crypto, explained record by record</div>
+    <div class="spacer"></div>
+    <div class="ctl">
+      <span id="status">connecting…</span>
+      <select id="conn" title="Connection"><option value="all">All connections</option></select>
+      <button id="prev" title="Previous (←)">◀</button>
+      <button id="play" title="Play / pause (space)">❚❚</button>
+      <button id="next" title="Next (→)">▶</button>
+      <select id="speed" title="Speed">
+        <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+        <option value="2">2×</option><option value="4">4×</option><option value="10">10×</option>
+      </select>
+      <button id="latest" title="Jump to the newest record (End)">Latest</button>
+      <label class="file" title="Open a saved trace (.jsonl)">Open…<input id="file" type="file" accept=".jsonl,.json,application/x-ndjson"></label>
+      <a id="save" class="ctl" href="trace.jsonl" download="pqproxy-trace.jsonl"><button>Save</button></a>
+    </div>
+  </header>
+  <main>
+    <div id="stage">
+      <svg id="diagram" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="overlay"></div>
+      <div id="caption"></div>
+    </div>
+    <aside id="card"></aside>
+  </main>
+  <footer>
+    <span id="stepinfo">–</span>
+    <div id="scrub"></div>
+  </footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

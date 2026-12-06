@@ -4,6 +4,7 @@
 #   make OPENSSL=/opt/openssl-3.5       # use an OpenSSL installed under a prefix
 #   make asan                           # ASan + UBSan builds (*-asan)
 #   make test test-client               # end-to-end tests (python3)
+#   make test-proxy                     # pqproxy tests (python3)
 
 CC      ?= cc
 OPENSSL ?=
@@ -68,6 +69,14 @@ test-asan: pqhttpd-asan pqget-asan mock_server-asan
 	$(TEST_ENV) $(ASAN_ENV) python3 tests/run_client_tests.py --client ./pqget-asan \
 	    --server ./pqhttpd-asan --mock ./mock_server-asan --openssl $(OPENSSL_BIN)
 
+# pqproxy (the explaining TLS relay): parser unit tests, then end-to-end
+# against pqhttpd/pqget.  Decryption checks need OpenSSL built with
+# enable-sslkeylog; browser/video checks need Playwright and ffmpeg.
+test-proxy: pqget pqhttpd
+	python3 pqproxy/tests/test_unit.py
+	$(TEST_ENV) python3 pqproxy/tests/run_proxy_tests.py --client ./pqget --server ./pqhttpd \
+	    --openssl $(OPENSSL_BIN)
+
 # libFuzzer harnesses (need clang with compiler-rt).
 fuzz: fuzz_parser fuzz_client
 fuzz_parser: tests/fuzz_parser.c pqhttpd.c
@@ -81,4 +90,4 @@ clean:
 	rm -f pqhttpd pqget mock_server pqhttpd-asan pqget-asan mock_server-asan \
 	    fuzz_parser fuzz_client
 
-.PHONY: all asan test test-client test-asan fuzz clean
+.PHONY: all asan test test-client test-asan test-proxy fuzz clean
